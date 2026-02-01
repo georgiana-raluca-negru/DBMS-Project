@@ -1,0 +1,289 @@
+--pachetul pentru logica triggerelor la nivelul tabelului NOMINALIZARE
+CREATE OR REPLACE PACKAGE TR IS
+    --tablou indexat care va contine chei de tip varchar
+    TYPE T_INFO_NOMINALZARE IS TABLE OF NUMBER INDEX BY VARCHAR2(200);
+    V_INFO_NOMINALIZARE T_INFO_NOMINALZARE;
+END;
+/
+
+--trigger before la nivel de comanda: va retine casigatorii care sunt deja in tabelulu NOMINALIZARE
+CREATE OR REPLACE TRIGGER TR_IMAGINE_BF
+    BEFORE INSERT OR UPDATE OF ESTE_CASTIGATOR , PREMIU_ID, AN_NOMINALIZARE
+    ON NOMINALIZARE
+BEGIN
+    TR.V_INFO_NOMINALIZARE.DELETE;
+    FOR NM IN (
+        SELECT PREMIU_ID || '_' || AN_NOMINALIZARE AS V_PREMIU_AN, COUNT(*) AS NR
+        FROM NOMINALIZARE
+        WHERE UPPER(ESTE_CASTIGATOR) = 'DA'
+        GROUP BY PREMIU_ID, AN_NOMINALIZARE
+        )
+        LOOP
+            TR.V_INFO_NOMINALIZARE(NM.V_PREMIU_AN) := NM.NR;
+        END LOOP;
+END;
+/
+-----------------------------------------------------------------------------------------------------------
+
+--aici se fac toate veificarile, imrpeuna cu cele legate de logica castigatorilor
+CREATE OR REPLACE TRIGGER TR_VALIDARI_BF
+    BEFORE INSERT OR UPDATE
+    ON NOMINALIZARE
+    FOR EACH ROW
+DECLARE
+    V_AN_PREMIERA_FILM NUMBER(4);
+    V_TITLU_PREMIU     PREMIU.CATEGORIE%TYPE;
+    V_GEN_PERSOANA     PERSOANA.GEN%TYPE;
+    V_ROL_PERSOANA     DISTRIBUTIE.ROL%TYPE;
+    V_VERIF            NUMBER;
+    V_LIMBA_OG         FILM.LIMBA_ORIGINALA%TYPE;
+    V_PREMIU_AN        VARCHAR2(200);
+    V_CHEIE_VECHE      VARCHAR2(200);
+BEGIN
+    --extragem anul in care a avut premiera filmul
+    SELECT EXTRACT(YEAR FROM DATA_PREMIERA)
+    INTO V_AN_PREMIERA_FILM
+    FROM FILM
+    WHERE FILM.FILM_ID = :NEW.FILM_ID;
+
+    IF (:NEW.AN_NOMINALIZARE - 1) != V_AN_PREMIERA_FILM THEN
+        RAISE_APPLICATION_ERROR(-20001, 'Anul premierei filmului trebuie sa fie cuprinsa intre 01.01.' ||
+                                        (:NEW.AN_NOMINALIZARE - 1) || ' si 31.12.' || (:NEW.AN_NOMINALIZARE - 1));
+    END IF;
+
+    --categoria la care vreau sa il incadrez
+    SELECT CATEGORIE
+    INTO V_TITLU_PREMIU
+    FROM PREMIU
+    WHERE PREMIU_ID = :NEW.PREMIU_ID;
+
+    --verificam premiile pe care le pot lua filmele
+    IF UPPER(V_TITLU_PREMIU) LIKE '%ANIMATIE%' THEN
+
+        --cautam daca are o intrare sau niciuna in tabelul asociativ dintre film si gen
+        SELECT COUNT(*)
+        INTO V_VERIF
+        FROM GEN_FILM
+                 JOIN GEN USING (GEN_ID)
+        WHERE GEN_FILM.FILM_ID = :NEW.FILM_ID
+          AND UPPER(NUME_GEN) = 'ANIMATIE';
+
+        IF V_VERIF = 0
+        THEN
+            RAISE_APPLICATION_ERROR(-20002,
+                                    'Nu se poate nominaliza cu premiul de ''Cel mai bun film de animatie'' un film care nu este de gen Animatie.');
+        END IF;
+
+    ELSIF UPPER(V_TITLU_PREMIU) LIKE '%INTERNATIONAL%' THEN
+
+        --in acest caz, vom verifica daca limba originala este diferita de engleza
+        SELECT UPPER(LIMBA_ORIGINALA)
+        INTO V_LIMBA_OG
+        FROM FILM
+        WHERE FILM_ID = :NEW.FILM_ID;
+
+        IF V_LIMBA_OG = 'ENGLEZA' THEN
+            RAISE_APPLICATION_ERROR(-20003,
+                                    'Nu se poate nominaliza cu premiul de ''Cel mai bun film international'' un film care nu este strain.');
+        END IF;
+
+    ELSIF UPPER(V_TITLU_PREMIU) LIKE '%ACTOR%' OR UPPER(V_TITLU_PREMIU) LIKE '%ACTRITA%' THEN
+
+        --mai intai verificam sa fie atribuita persoana
+        IF :NEW.PERSOANA_ID IS NOT NULL THEN
+
+            --verificam daca este in distributia filmului
+            SELECT COUNT(*)
+            INTO V_VERIF
+            FROM DISTRIBUTIE
+            WHERE DISTRIBUTIE.FILM_ID = :NEW.FILM_ID
+              AND DISTRIBUTIE.PERSOANA_ID = :NEW.PERSOANA_ID;
+
+            IF V_VERIF = 1 THEN
+                SELECT GEN
+                INTO V_GEN_PERSOANA
+                FROM PERSOANA
+                WHERE PERSOANA_ID = :NEW.PERSOANA_ID;
+
+                --verificam daca se potriveste genul
+                IF (UPPER(V_TITLU_PREMIU) LIKE '%ACTOR%' AND V_GEN_PERSOANA = 'M') OR
+                   (UPPER(V_TITLU_PREMIU) LIKE '%ACTRITA%' AND V_GEN_PERSOANA = 'F') THEN
+                    --verificam daca ne potriveste rolul actorului in cadrul filmului
+                    SELECT ROL
+                    INTO V_ROL_PERSOANA
+                    FROM DISTRIBUTIE
+                    WHERE PERSOANA_ID = :NEW.PERSOANA_ID
+                      AND DISTRIBUTIE.FILM_ID = :NEW.FILM_ID;
+
+                    IF NOT (UPPER(V_TITLU_PREMIU) LIKE '%PRINCIPAL%' AND UPPER(V_ROL_PERSOANA) = 'PRINCIPAL') AND
+                       NOT (UPPER(V_TITLU_PREMIU) LIKE '%SECUNDAR%' AND UPPER(V_ROL_PERSOANA) = 'SECUNDAR') THEN
+                        RAISE_APPLICATION_ERROR(-20007, 'Rolul personajului nu coincide cu categoria premiului.');
+                    END IF;
+                ELSE
+                    RAISE_APPLICATION_ERROR(-20006, 'Genul actorului nu se ptriveste cu categoria premiului.');
+                END IF;
+            ELSE
+                RAISE_APPLICATION_ERROR(-20005, 'Actorul ales nu joaca in cadrul filmului.');
+            END IF;
+        ELSE
+            RAISE_APPLICATION_ERROR(-20004,
+                                    'Nu se poate nominaliza un film pentru un premiu de actor fara a se mentiona actorul.');
+        END IF;
+    ELSIF UPPER(V_TITLU_PREMIU) LIKE '%REGIZOR%' THEN
+        IF :NEW.PERSOANA_ID IS NOT NULL THEN
+
+            --verificam daca intr-adevar un regizor al filmul
+            SELECT COUNT(*)
+            INTO V_VERIF
+            FROM REGIE
+            WHERE REGIE.PERSOANA_ID = :NEW.PERSOANA_ID
+              AND REGIE.FILM_ID = :NEW.FILM_ID;
+
+            IF V_VERIF = 0 THEN
+                RAISE_APPLICATION_ERROR(-20009, 'Persoana careia ii acorzi filmul nu a regizor acest film.');
+            END IF;
+        ELSE
+            RAISE_APPLICATION_ERROR(-20008,
+                                    'Nu se poate nominaliza un film pentru un premiu de regizor fara a se mentiona regizorul (ar putea fi mai multi).');
+        END IF;
+    END IF;
+
+    ---------------------------------------------------------------------------
+    --logica pentru existanta unui singur castigator la o anumita categorie si an
+    V_PREMIU_AN := :NEW.PREMIU_ID || '_' || :NEW.AN_NOMINALIZARE;
+    V_CHEIE_VECHE := :OLD.PREMIU_ID || '_' || :OLD.AN_NOMINALIZARE;
+
+    IF INSERTING THEN
+        IF :NEW.ESTE_CASTIGATOR = 'DA' THEN
+            --verificam daca avem deja facuta inregistare in index pentru cheia compusa dintre premiu si an
+            --daca nu avem, initialzm acum valoarea
+            IF NOT TR.V_INFO_NOMINALIZARE.EXISTS(V_PREMIU_AN) THEN
+                TR.V_INFO_NOMINALIZARE(V_PREMIU_AN) := 0;
+            END IF;
+
+            --crestem indiferent pentru ca suntem pe ramura de 'DA'
+            TR.V_INFO_NOMINALIZARE(V_PREMIU_AN) := TR.V_INFO_NOMINALIZARE(V_PREMIU_AN) + 1;
+
+            --nu am ce modiifcari sa fac daca inserez cu NU, nu ne intereseaza decat sa calculam pentru castigatori
+
+            IF TR.V_INFO_NOMINALIZARE(V_PREMIU_AN) > 1 THEN
+                RAISE_APPLICATION_ERROR(-20010, 'AM DEJA.');
+            END IF;
+        END IF;
+    END IF;
+
+    IF UPDATING THEN
+        IF :OLD.ESTE_CASTIGATOR = 'DA' THEN
+            IF TR.V_INFO_NOMINALIZARE.EXISTS(V_CHEIE_VECHE) THEN
+                TR.V_INFO_NOMINALIZARE(V_CHEIE_VECHE) := TR.V_INFO_NOMINALIZARE(V_CHEIE_VECHE) - 1;
+            END IF;
+        END IF;
+
+        IF :NEW.ESTE_CASTIGATOR = 'DA' THEN
+            IF NOT TR.V_INFO_NOMINALIZARE.EXISTS(V_PREMIU_AN) THEN
+                TR.V_INFO_NOMINALIZARE(V_PREMIU_AN) := 0;
+            END IF;
+
+            --crestem indiferent pentru ca suntem pe ramura de 'DA'
+            TR.V_INFO_NOMINALIZARE(V_PREMIU_AN) := TR.V_INFO_NOMINALIZARE(V_PREMIU_AN) + 1;
+
+            IF TR.V_INFO_NOMINALIZARE(V_PREMIU_AN) > 1 THEN
+                RAISE_APPLICATION_ERROR(-20010, 'Nu poti avea 2 castigatori in acelasi an si la acelasi premiu.');
+            END IF;
+        END IF;
+    END IF;
+END;
+/
+----------------------------------------------------------------------------------------------------------------------------------------\
+
+CREATE OR REPLACE TRIGGER TR_AFTER
+    AFTER INSERT OR UPDATE OF PREMIU_ID, AN_NOMINALIZARE, ESTE_CASTIGATOR
+    ON NOMINALIZARE
+DECLARE
+    V_INDEX VARCHAR2(200);
+BEGIN
+    V_INDEX := TR.V_INFO_NOMINALIZARE.FIRST;
+
+    WHILE V_INDEX IS NOT NULL
+        LOOP
+            IF TR.V_INFO_NOMINALIZARE(V_INDEX) > 1 THEN
+                RAISE_APPLICATION_ERROR(-20010, 'Nu poti avea 2 castigatori in acelasi an si la acelasi premiu.');
+            END IF;
+
+            V_INDEX := TR.V_INFO_NOMINALIZARE.NEXT(V_INDEX);
+        END LOOP;
+END;
+/
+------------------------------------------------------------------------------------------------------
+INSERT INTO NOMINALIZARE (
+        NOMINALIZARE_ID, PREMIU_ID, FILM_ID, PERSOANA_ID, ESTE_CASTIGATOR, AN_NOMINALIZARE
+    )
+    VALUES (
+        NOMINALIZARE_SEQ.NEXTVAL,
+        7,
+        19,
+        18,
+        'NU',
+        1998
+    );
+
+------------------------------------------------------------------------------------------------------------------------------------
+-------------------------------------------------------------------------------------------------------------------------------------
+
+DROP TABLE AUDIT_FILME;
+
+CREATE TABLE AUDIT_FILME
+(
+    ID_LOG      NUMBER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    UTILIZATOR  VARCHAR2(50),
+    EVENIMENT   VARCHAR2(30),
+    TIP_OBIECT  VARCHAR2(30),
+    NUME_OBIECT VARCHAR2(100),
+    DATA_LOG    DATE DEFAULT SYSDATE
+);
+
+
+CREATE OR REPLACE TRIGGER TR_SECURITATE_SI_AUDIT
+    BEFORE CREATE OR DROP OR TRUNCATE OR ALTER
+    ON SCHEMA
+DECLARE
+    V_USER        VARCHAR2(50);
+    V_ORA_CURENTA NUMBER;
+    V_EVENT       VARCHAR2(30);
+    V_OBIECT      VARCHAR2(100);
+    V_TIP         VARCHAR2(30);
+BEGIN
+    V_USER := USER;
+    V_ORA_CURENTA := TO_NUMBER(TO_CHAR(SYSDATE, 'HH24'));
+    V_EVENT := ORA_SYSEVENT;
+    V_OBIECT := ORA_DICT_OBJ_NAME;
+    V_TIP := ORA_DICT_OBJ_TYPE;
+
+    IF V_USER != 'RALUCA' THEN
+        IF V_ORA_CURENTA < 9 OR V_ORA_CURENTA >= 20 THEN
+            RAISE_APPLICATION_ERROR(-20005,
+                                    'ACCES INTERZIS: Utilizatorul ' || V_USER ||
+                                    ' nu poate efectua modificari de structura in afara intervalului orar 09:00 - 20:00.');
+        END IF;
+    END IF;
+
+    INSERT INTO AUDIT_FILME (UTILIZATOR, EVENIMENT, TIP_OBIECT, NUME_OBIECT, DATA_LOG)
+        VALUES (V_USER, V_EVENT, V_TIP, V_OBIECT, SYSDATE);
+END;
+/
+
+CREATE TABLE TEST
+(
+    ID NUMBER
+);
+
+ALTER TABLE TEST
+    ADD (NUME_TEST VARCHAR2(50));
+
+DROP TABLE TEST;
+
+SELECT * FROM AUDIT_FILME;
+
+SELECT * FROM FILM;
+--------------------------------------------------------------------------------------------------------------------------------------
+---------------------------------------------------------------------------------------------------------------------------------------

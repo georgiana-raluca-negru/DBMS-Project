@@ -1,0 +1,232 @@
+CREATE OR REPLACE PACKAGE EX13 AS
+    TYPE R_LISTA IS RECORD (V_UTILIZATOR UTILIZATOR.UTILIZATOR_ID%TYPE, COST NUMBER);
+    TYPE T_LISTA IS TABLE OF R_LISTA;
+    TYPE T_INDEX_LISTA IS TABLE OF T_LISTA INDEX BY PLS_INTEGER;
+    TYPE T_NUMBER IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+    TYPE T_BOOL IS TABLE OF BOOLEAN INDEX BY PLS_INTEGER;
+    TYPE R_PQ IS RECORD (DIST NUMBER, V_UTILIZATOR UTILIZATOR.UTILIZATOR_ID%TYPE);
+    TYPE T_PQ IS TABLE OF R_PQ;
+
+    --constana pentru reprezentarea inifnitului
+    C_INFINIT CONSTANT NUMBER := 99999;
+
+    V_DISTANTA T_NUMBER;
+    V_VIZITAT T_BOOL;
+    V_INDEX_LISTA T_INDEX_LISTA;
+    V_PQ T_PQ := T_PQ();
+
+    --functia principala
+    FUNCTION PRINCIPAL(V_UTILIZATOR1 IN UTILIZATOR.UTILIZATOR_ID%TYPE,
+                       V_UTILIZATOR2 IN UTILIZATOR.UTILIZATOR_ID%TYPE) RETURN NUMBER;
+
+    --procedura de executie a programului in sine
+    PROCEDURE DIJKSTRA(V_UTILIZATOR1 IN UTILIZATOR.UTILIZATOR_ID%TYPE, V_UTILIZATOR2 IN UTILIZATOR.UTILIZATOR_ID%TYPE);
+
+    --partea de initializare a tablourilor
+    PROCEDURE INITIALIZARE(V_UTILIZATOR_START IN UTILIZATOR.UTILIZATOR_ID%TYPE);
+
+    --procedura prin care se face pop elementului minim din V_PQ, returnandu l in acelasi timp
+    FUNCTION PQ_POP RETURN R_PQ;
+
+    --procedura care se ocupa de validarile legate de existanta utilizatorului
+    PROCEDURE VALIDARE_UTILIZATORI(V_UTILIZATOR1 IN UTILIZATOR.UTILIZATOR_ID%TYPE,
+                                   V_UTILIZATOR2 IN UTILIZATOR.UTILIZATOR_ID%TYPE);
+
+    --procedura care se ocupa de stabilirea relatiilor dintre utilizatori
+    PROCEDURE CONSTRUIRE_GRAF;
+END EX13;
+/
+
+CREATE OR REPLACE PACKAGE BODY EX13 AS
+
+    PROCEDURE VALIDARE_UTILIZATORI(V_UTILIZATOR1 IN UTILIZATOR.UTILIZATOR_ID%TYPE,
+                                   V_UTILIZATOR2 IN UTILIZATOR.UTILIZATOR_ID%TYPE) IS
+        V_COUNT NUMBER;
+    BEGIN
+        SELECT COUNT(*)
+        INTO V_COUNT
+        FROM UTILIZATOR
+        WHERE UTILIZATOR_ID = V_UTILIZATOR1;
+
+        IF V_COUNT = 0 THEN
+            RAISE_APPLICATION_ERROR(-20011, 'Utilizatorul de ID ' || V_UTILIZATOR1 || ' nu exista.');
+        END IF;
+
+        SELECT COUNT(*)
+        INTO V_COUNT
+        FROM UTILIZATOR
+        WHERE UTILIZATOR_ID = V_UTILIZATOR2;
+
+        IF V_COUNT = 0 THEN
+            RAISE_APPLICATION_ERROR(-20011, 'Utilizatorul de ID ' || V_UTILIZATOR2 || ' nu exista.');
+        END IF;
+    END VALIDARE_UTILIZATORI;
+
+    ------------------------------------------------------------------------------------------------------------
+
+    PROCEDURE CONSTRUIRE_GRAF IS
+        V_VERIF NUMBER;
+        V_COST  NUMBER;
+    BEGIN
+        V_INDEX_LISTA.DELETE;
+
+        FOR RELATIE IN (SELECT URMARITOR_ID, URMARIT_ID FROM URMARIRE)
+            LOOP
+                SELECT COUNT(*)
+                INTO V_VERIF
+                FROM URMARIRE
+                WHERE URMARITOR_ID = RELATIE.URMARIT_ID
+                  AND URMARIT_ID = RELATIE.URMARITOR_ID;
+
+                IF V_VERIF = 1 THEN
+                    V_COST := 0;
+                ELSE
+                    V_COST := 1;
+                END IF;
+
+                IF NOT V_INDEX_LISTA.EXISTS(RELATIE.URMARITOR_ID) THEN
+                    V_INDEX_LISTA(RELATIE.URMARITOR_ID) := T_LISTA();
+                END IF;
+
+                V_INDEX_LISTA(RELATIE.URMARITOR_ID).EXTEND;
+                        V_INDEX_LISTA(RELATIE.URMARITOR_ID)(V_INDEX_LISTA(RELATIE.URMARITOR_ID).LAST) :=
+                        R_LISTA(RELATIE.URMARIT_ID, V_COST);
+            END LOOP;
+    END CONSTRUIRE_GRAF;
+
+    -------------------------------------------------------------------------------------------------------------------
+
+    PROCEDURE INITIALIZARE(V_UTILIZATOR_START UTILIZATOR.UTILIZATOR_ID%TYPE) IS
+    BEGIN
+        -- Resetam variabilele
+        V_DISTANTA.DELETE;
+        V_VIZITAT.DELETE;
+        V_PQ.DELETE;
+
+        FOR UTILIZATOR IN (SELECT UTILIZATOR_ID
+                           FROM UTILIZATOR)
+            LOOP
+                V_VIZITAT(UTILIZATOR.UTILIZATOR_ID) := FALSE;
+                V_DISTANTA(UTILIZATOR.UTILIZATOR_ID) := C_INFINIT;
+            END LOOP;
+
+        V_DISTANTA(V_UTILIZATOR_START) := 0;
+
+        V_PQ := T_PQ();
+        V_PQ.EXTEND;
+        V_PQ(V_PQ.LAST) := R_PQ(0, V_UTILIZATOR_START);
+    END INITIALIZARE;
+
+    -------------------------------------------------------------------------------------------------------------------------
+
+    FUNCTION PQ_POP RETURN R_PQ IS
+        IDX         NUMBER;
+        V_MIN       NUMBER := C_INFINIT;
+        V_REZULTAT  R_PQ;
+        V_INDEX_MIN NUMBER := -1;
+    BEGIN
+        IDX := V_PQ.FIRST;
+        WHILE IDX IS NOT NULL
+            LOOP
+                IF V_PQ(IDX).DIST < V_MIN THEN
+                    V_MIN := V_PQ(IDX).DIST;
+                    V_REZULTAT := V_PQ(IDX);
+                    V_INDEX_MIN := IDX;
+                END IF;
+                IDX := V_PQ.NEXT(IDX);
+            END LOOP;
+
+        IF V_INDEX_MIN != -1 THEN
+            V_PQ.DELETE(V_INDEX_MIN);
+            RETURN V_REZULTAT;
+        ELSE
+            RETURN NULL;
+        END IF;
+    END PQ_POP;
+
+    ----------------------------------------------------------------------------------------------------------------------
+
+    PROCEDURE DIJKSTRA(V_UTILIZATOR1 IN UTILIZATOR.UTILIZATOR_ID%TYPE,
+                       V_UTILIZATOR2 IN UTILIZATOR.UTILIZATOR_ID%TYPE) IS
+        V_ITEM          R_PQ;
+        V_COST          NUMBER;
+        V_NOD           UTILIZATOR.UTILIZATOR_ID%TYPE;
+        V_VECIN         UTILIZATOR.UTILIZATOR_ID%TYPE;
+        V_LISTA_CURENTA T_LISTA;
+    BEGIN
+        WHILE V_PQ.COUNT > 0
+            LOOP
+                V_ITEM := PQ_POP();
+
+                IF V_ITEM.V_UTILIZATOR IS NULL THEN
+                    EXIT;
+                END IF;
+
+                V_NOD := V_ITEM.V_UTILIZATOR;
+
+                IF V_VIZITAT(V_NOD) = FALSE THEN
+                    V_VIZITAT(V_NOD) := TRUE;
+
+                    IF V_INDEX_LISTA.EXISTS(V_NOD) THEN
+                        V_LISTA_CURENTA := V_INDEX_LISTA(V_NOD);
+
+                        IF V_LISTA_CURENTA.COUNT > 0 THEN
+                            FOR CONTOR IN V_LISTA_CURENTA.FIRST..V_LISTA_CURENTA.LAST
+                                LOOP
+                                    V_COST := V_LISTA_CURENTA(CONTOR).COST;
+                                    V_VECIN := V_LISTA_CURENTA(CONTOR).V_UTILIZATOR;
+
+                                    IF V_DISTANTA(V_VECIN) > V_DISTANTA(V_NOD) + V_COST THEN
+                                        V_DISTANTA(V_VECIN) := V_DISTANTA(V_NOD) + V_COST;
+
+                                        V_PQ.EXTEND;
+                                        V_PQ(V_PQ.LAST) := R_PQ(V_DISTANTA(V_VECIN), V_VECIN);
+                                    END IF;
+                                END LOOP;
+                        END IF;
+                    END IF;
+                END IF;
+            END LOOP;
+    END DIJKSTRA;
+
+    -----------------------------------------------------------------------------------------------------------------------
+
+    FUNCTION PRINCIPAL(V_UTILIZATOR1 IN UTILIZATOR.UTILIZATOR_ID%TYPE,
+                       V_UTILIZATOR2 IN UTILIZATOR.UTILIZATOR_ID%TYPE) RETURN NUMBER IS
+    BEGIN
+        VALIDARE_UTILIZATORI(V_UTILIZATOR1, V_UTILIZATOR2);
+        CONSTRUIRE_GRAF;
+        INITIALIZARE(V_UTILIZATOR1);
+        DIJKSTRA(V_UTILIZATOR1, V_UTILIZATOR2);
+
+
+        IF V_DISTANTA.EXISTS(V_UTILIZATOR2) THEN
+            IF V_DISTANTA(V_UTILIZATOR2) >= C_INFINIT THEN
+                RETURN -1;
+            ELSE
+                RETURN V_DISTANTA(V_UTILIZATOR2);
+            END IF;
+        ELSE
+            RETURN -1;
+        END IF;
+
+    END PRINCIPAL;
+
+END EX13;
+/
+
+DECLARE
+    V_REZULTAT NUMBER;
+BEGIN
+    V_REZULTAT := EX13.PRINCIPAL(16, 3);
+    DBMS_OUTPUT.PUT_LINE('Distanta minima este: ' || V_REZULTAT);
+EXCEPTION
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare: ' || SQLERRM);
+END;
+
+SELECT *
+FROM URMARIRE
+WHERE (URMARITOR_ID = 1 AND URMARIT_ID = 16)
+   OR (URMARITOR_ID = 16 AND URMARIT_ID = 1);
+

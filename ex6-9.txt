@@ -1,0 +1,466 @@
+---------------------------------------------------------------------------------------------------------------------------------
+--------------------------------------------------------------------------------------------------------------------------------
+--Ex 6
+CREATE OR REPLACE PROCEDURE TOP_ACTORI_PER_STUDIO(V_STUDIO_NUME IN STUDIO.NUME_STUDIO%TYPE) IS
+    --tablou imbricat care va retine id-urile actorilor
+    TYPE T_ACTORI IS TABLE OF NUMBER;
+    V_ACTORI    T_ACTORI := T_ACTORI();
+
+    --tablou indexat care va servi drept vector de frecventa, unde indexul este dat de id-ul fiecarui actor
+    TYPE T_FR IS TABLE OF NUMBER INDEX BY PLS_INTEGER;
+    V_FR        T_FR;
+
+    --vector care va retine id-ul celor 3 actori din top
+    TYPE T_TOP IS VARRAY(3) OF NUMBER;
+    V_TOP       T_TOP    := T_TOP();
+    V_STUDIO_ID STUDIO.STUDIO_ID%TYPE;
+    E_NICIUN_ACTOR EXCEPTION ;
+    V_INDEX     NUMBER;
+    V_MAX       NUMBER;
+    V_INDEX_MAX NUMBER;
+    V_NUME      VARCHAR2(100);
+
+BEGIN
+    --gasim id-ul studioului
+    --daca nu se gaseste studio ul cu numele respectiv in baza de date, vom primi exceptia NO_DATA_FOUND
+    --cum numele studioului este unic, nu putem intampina exceptia TOO_MANY_ROWS, intrucat nu vom gasi 2 studio uri cu acelasi nume
+    SELECT STUDIO_ID
+    INTO V_STUDIO_ID
+    FROM STUDIO
+    WHERE NUME_STUDIO = V_STUDIO_NUME;
+
+    --populam tabloul imbricat cu actorii care joaca in filmele studioului respectiv (id urile lor)
+    --va contine si duplicate pentru ca un actor poate juca in mai multe dintre filmele unui studio
+    SELECT P.PERSOANA_ID
+        BULK COLLECT
+    INTO V_ACTORI
+    FROM FILM F
+             JOIN DISTRIBUTIE D ON F.FILM_ID = D.FILM_ID
+             JOIN PERSOANA P ON P.PERSOANA_ID = D.PERSOANA_ID
+             JOIN FILM_STUDIO FS ON FS.FILM_ID = F.FILM_ID
+    WHERE FS.STUDIO_ID = V_STUDIO_ID;
+
+    --daca lista actorilor este goala, vom arunca o exceptie definita in blocul declare
+    IF V_ACTORI.COUNT = 0 THEN
+        RAISE E_NICIUN_ACTOR;
+    END IF;
+
+    --pentru fiecare inregistrare din tabelul de actori
+    --vom creste frecventa actorilor pe masura ce ii gasim in tablou
+    FOR CONTOR IN V_ACTORI.FIRST..V_ACTORI.LAST
+        LOOP
+            V_INDEX := V_ACTORI(CONTOR);
+
+            --daca exista inregistrare petru actorul de id dat, vom adauga 1 la numarul de filme in care joaca
+            IF V_FR.EXISTS(V_INDEX) THEN
+                V_FR(V_INDEX) := V_FR(V_INDEX) + 1;
+                --daca nu exista, vom initializa cu 1
+            ELSE
+                V_FR(V_INDEX) := 1;
+            END IF;
+        END LOOP;
+
+    --pregatim vectorul pentru popularea topului
+    V_TOP.EXTEND(3);
+
+    --vom selecta actorul cu numar maxim de filme de 3 ori
+    --pe masura ce gasim un actor, il vom elimina din tabloul indexat si vom cauta urmatorul maxim
+    FOR CONTOR IN 1..3
+        LOOP
+            --retinem valoarea maxima si indexul corespunzator valorii maxime
+            V_MAX := -1;
+            V_INDEX := V_FR.FIRST;
+            V_INDEX_MAX := 0;
+
+            --parcurgem cu while v_index != null pentru ca vom avea discontinuitate in tablou dupa ce stergem elemente
+            WHILE V_INDEX IS NOT NULL
+                LOOP
+                    --daca gasesc o valoare mai mare, o voi inlocui
+                    IF V_FR(V_INDEX) > V_MAX THEN
+                        V_MAX := V_FR(V_INDEX);
+                        V_INDEX_MAX := V_INDEX;
+                    END IF;
+                    V_INDEX := V_FR.NEXT(V_INDEX);
+                END LOOP;
+
+            --daca am gasit actorul urmator pentru top, il vom elimina in conitnuare din cautare
+            IF V_INDEX_MAX > 0 THEN
+                V_TOP(CONTOR) := V_INDEX_MAX;
+                V_FR.DELETE(V_INDEX_MAX);
+
+                --daca nu am gasit actorul urmator in top (e posibil sa nu se gaseasca cel putin 3 actori diferiti in distributie), vom pune
+                --indexul -1 si facem verificari la afisare
+            ELSE
+                V_TOP(CONTOR) := -1;
+            END IF;
+
+        END LOOP;
+
+    --daca am mai multi actori cu acelasi numar de filme maxim, departajarea se face prin numarul minim al id ului actorului
+    --acest lucru se va face implicit prin faptul ca parcurgem tabloul indexat cu indecsi id ul actorilor
+    DBMS_OUTPUT.PUT_LINE('Topul celor 3 actori ai studioului ' || V_STUDIO_NUME || ' sunt:');
+    FOR CONTOR IN V_TOP.FIRST..V_TOP.LAST
+        LOOP
+        --daca indexul este != -1, inseamna ca actorul exista in baza de date
+        --vom cautza numele si prenumele pentru afisare
+            IF V_TOP(CONTOR) != -1 THEN
+                SELECT PRENUME || ' ' || NUME
+                INTO V_NUME
+                FROM PERSOANA
+                WHERE V_TOP(CONTOR) = PERSOANA_ID;
+
+                --afisarea pentru cazul in care exista actorul de pe pozitia respectiva in top
+                DBMS_OUTPUT.PUT_LINE(CONTOR || '. ' || V_NUME);
+            ELSE
+                --afisarea in caz ca nu exista actorul de pe pozitia respectiva
+                DBMS_OUTPUT.PUT_LINE(CONTOR || '.-----');
+            END IF;
+
+        END LOOP;
+
+--tratarea exceptiilor
+EXCEPTION
+    WHEN
+        NO_DATA_FOUND THEN
+        DBMS_OUTPUT.PUT_LINE('Eorare: Studioul cu numele ' || V_STUDIO_NUME || ' nu exista in baza de date.');
+    WHEN TOO_MANY_ROWS THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare: Exista mai multe studiouri cu numele ' || V_STUDIO_NUME);
+    WHEN
+        E_NICIUN_ACTOR THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare: Studioul cu numele ' || V_STUDIO_NUME ||
+                             ' nu are inregistrat niciun actor in distributie pentru filmele sale.');
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare necunoscuta: ' || SQLERRM);
+END;
+/
+
+BEGIN
+    TOP_ACTORI_PER_STUDIO('A24');
+END;
+
+SELECT P.NUME || ' ' || P.PRENUME AS NUME_COMPLET, COUNT(D.FILM_ID) as Numar_Filme
+FROM DISTRIBUTIE D
+JOIN PERSOANA P ON P.PERSOANA_ID = D.PERSOANA_ID
+JOIN FILM F ON F.FILM_ID = D.FILM_ID
+JOIN FILM_STUDIO FS ON FS.FILM_ID = F.FILM_ID
+WHERE FS.STUDIO_ID = (SELECT STUDIO_ID
+                      FROM STUDIO
+                      WHERE NUME_STUDIO = 'A24')
+GROUP BY P.PERSOANA_ID, P.NUME, P.PRENUME; 
+----------------------------------------------------------------------------------------------------------------------------------------
+---------------------------------------------------------------------------------------------------------------------------------------
+
+--Ex7
+CREATE OR REPLACE PROCEDURE NR_MIN_PLATFORME(V_UTILIZATOR IN UTILIZATOR.UTILIZATOR_ID%TYPE,
+                                             V_MIN_PLATFORME OUT NUMBER,
+                                             V_MAX_FILME OUT NUMBER) IS
+
+    TYPE T_FILM IS TABLE OF FILM.FILM_ID%TYPE;
+    V_FILME         T_FILM  := T_FILM(); -- watchlist ul
+    V_FILME_CURENTE T_FILM  := T_FILM(); -- filmele gasite pana la un anumit pas
+    V_FILME_GREEDY  T_FILM  := T_FILM(); --filmele corespunzatoare platformei celei mai bune pana in pezent
+
+    V_FILM_ID_CRS   FILM.FILM_ID%TYPE;
+    V_FILME_RAMASE  BOOLEAN := TRUE;
+    V_INDEX         NUMBER  := 0;
+    V_INDEX_GREEDY  NUMBER  := 0;
+    V_TOTAL_FILME   NUMBER;
+    V_VERIF         NUMBER;
+
+    E_UTILIZATOR_INEXISTENT EXCEPTION;
+
+    --cursor parametrizat care va intoarce toate filmele de pe platforma respetciva
+    CURSOR C_FILME_PE_PLATFORMA (P_PLATFORMA_ID NUMBER) IS
+        SELECT FILM_ID
+        FROM CATALOG_STREAMING
+        WHERE PLATFORMA_ID = P_PLATFORMA_ID;
+
+BEGIN
+    V_MIN_PLATFORME := 0;
+
+    -- Verificare existenta utilizator
+    SELECT COUNT(*)
+    INTO V_VERIF
+    FROM UTILIZATOR
+    WHERE UTILIZATOR_ID = V_UTILIZATOR;
+
+    IF V_VERIF = 0 THEN
+        RAISE E_UTILIZATOR_INEXISTENT;
+    END IF;
+
+    --colectie cu filmele din watchlistul ul utilizaorului
+    SELECT FILM_ID BULK COLLECT
+    INTO V_FILME
+    FROM LISTA_FILME
+    WHERE UTILIZATOR_ID = V_UTILIZATOR;
+
+    V_TOTAL_FILME := V_FILME.COUNT;
+
+    -- verificare watchlist gol
+    IF V_FILME.COUNT = 0 THEN
+        DBMS_OUTPUT.PUT_LINE('Utilizatorul ' || V_UTILIZATOR || ' nu are niciun film in watchlist.');
+        V_MIN_PLATFORME := 0;
+        V_MAX_FILME := 0;
+        RETURN;
+    END IF;
+
+    --iteram cata vreme mai raman filme in lista si la pasul anterior s a facut o modificare
+    WHILE V_FILME.COUNT > 0 AND V_FILME_RAMASE = TRUE
+        LOOP
+
+            V_FILME_GREEDY.DELETE;
+            V_FILME_RAMASE := FALSE;
+
+            --ciclu cursor cu subcerere pentru a parcurge platformele
+            FOR V_PLATFORMA IN (SELECT PLATFORMA_ID FROM PLATFORMA_STREAMING)
+                LOOP
+
+                    V_FILME_CURENTE.DELETE;
+
+                    --cursor parametrizat, dependent de ciclul cursor
+                    OPEN C_FILME_PE_PLATFORMA(V_PLATFORMA.PLATFORMA_ID);
+                    LOOP
+                        FETCH C_FILME_PE_PLATFORMA INTO V_FILM_ID_CRS;
+                        EXIT WHEN C_FILME_PE_PLATFORMA%NOTFOUND;
+
+                        --iteram prin filmele din watchlist si verificam daca se afla pe platforma
+                        V_INDEX := V_FILME.FIRST;
+                        WHILE V_INDEX IS NOT NULL
+                            LOOP
+                                IF V_FILME(V_INDEX) = V_FILM_ID_CRS THEN
+                                    V_FILME_CURENTE.EXTEND;
+                                    V_FILME_CURENTE(V_FILME_CURENTE.LAST) := V_FILM_ID_CRS;
+                                    EXIT;
+                                END IF;
+                                V_INDEX := V_FILME.NEXT(V_INDEX);
+                            END LOOP;
+                    END LOOP;
+                    CLOSE C_FILME_PE_PLATFORMA;
+
+                    --verificam daca pe platforma curenta am gasit mai multe filme decat pe cea mai buna de pana acum (Greedy)
+                    IF V_FILME_CURENTE.COUNT > V_FILME_GREEDY.COUNT THEN
+                        V_FILME_GREEDY := V_FILME_CURENTE;
+                    END IF;
+                END LOOP;
+
+            --daca am gasit o platforma buna, eliminam filmele gasite din lista de filme ramase
+            IF V_FILME_GREEDY.COUNT > 0 THEN
+                V_MIN_PLATFORME := V_MIN_PLATFORME + 1;
+                V_FILME_RAMASE := TRUE;
+
+                V_INDEX_GREEDY := V_FILME_GREEDY.FIRST;
+                WHILE V_INDEX_GREEDY IS NOT NULL
+                    LOOP
+                        V_INDEX := V_FILME.FIRST;
+                        WHILE V_INDEX IS NOT NULL
+                            LOOP
+                                IF V_FILME(V_INDEX) = V_FILME_GREEDY(V_INDEX_GREEDY) THEN
+                                    V_FILME.DELETE(V_INDEX);
+                                    EXIT;
+                                END IF;
+                                V_INDEX := V_FILME.NEXT(V_INDEX);
+                            END LOOP;
+                        V_INDEX_GREEDY := V_FILME_GREEDY.NEXT(V_INDEX_GREEDY);
+                    END LOOP;
+            ELSE
+                EXIT;
+            END IF;
+        END LOOP;
+
+    --maximul de filme pe care le poate vedea
+    V_MAX_FILME := V_TOTAL_FILME - V_FILME.COUNT;
+
+EXCEPTION
+    WHEN E_UTILIZATOR_INEXISTENT THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare: Utilizatorul cu ID ' || V_UTILIZATOR || ' nu a fost gasit in baza de date.');
+        V_MIN_PLATFORME := 0;
+        V_MAX_FILME := 0;
+
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('A aparut o eroare neasteptata: ' || SQLERRM);
+        V_MIN_PLATFORME := 0;
+        V_MAX_FILME := 0;
+END;
+/
+
+DECLARE
+    V_UTILIZATOR_ID NUMBER := 17;
+    V_MIN_PLATFORME NUMBER := 0;
+    V_MAX_FILME     NUMBER := 0;
+
+BEGIN
+    NR_MIN_PLATFORME(V_UTILIZATOR_ID, V_MIN_PLATFORME, V_MAX_FILME);
+    DBMS_OUTPUT.PUT_LINE('Utilizatorul ' || V_UTILIZATOR_ID ||
+                         ' poate viziona maxim ' || V_MAX_FILME ||
+                         ' filme din watchlistul sau cu un numar minim de abonamente la ' ||
+                         V_MIN_PLATFORME || ' platforme diferite.');
+END;
+/
+
+SELECT CS.FILM_ID, CS.PLATFORMA_ID
+FROM LISTA_FILME LS
+         JOIN CATALOG_STREAMING CS ON CS.FILM_ID = LS.FILM_ID
+WHERE LS.UTILIZATOR_ID = 17;
+
+---------------------------------------------------------------------------------------------------------------------------------------
+---------------------------------------------------------------------------------------------------------------------------------------
+
+--Ex8
+CREATE OR REPLACE FUNCTION CEL_MAI_POPULAR_FILM(V_UTILIZATOR IN UTILIZATOR.UTILIZATOR_ID%TYPE) RETURN VARCHAR2 IS
+    V_FILM          NUMBER;
+    V_TITLU         FILM.TITLU%TYPE;
+    V_VERIF         NUMBER;
+    NR_NOMINALIZARI NUMBER;
+    NR_STELE        NUMBER := 0;
+    UTILIZATOR_INEXISTENT EXCEPTION;
+BEGIN
+
+    SELECT COUNT(UTILIZATOR_ID)
+    INTO V_VERIF
+    FROM UTILIZATOR
+    WHERE UTILIZATOR_ID = V_UTILIZATOR;
+
+    IF V_VERIF = 0 THEN
+        RAISE UTILIZATOR_INEXISTENT;
+    END IF;
+
+    SELECT F.FILM_ID, F.TITLU, SUM(R.STELE)
+    INTO V_FILM, V_TITLU, NR_STELE
+    FROM RECENZIE R
+             JOIN URMARIRE UR ON R.UTILIZATOR_ID = UR.URMARIT_ID
+             JOIN FILM F ON F.FILM_ID = R.FILM_ID
+    WHERE UR.URMARITOR_ID = V_UTILIZATOR
+    GROUP BY F.FILM_ID, F.TITLU
+    HAVING SUM(STELE) = (SELECT MAX(SUM(R1.STELE))
+                         FROM RECENZIE R1
+                                  JOIN UTILIZATOR U1 ON R1.UTILIZATOR_ID = U1.UTILIZATOR_ID
+                                  JOIN URMARIRE UR1 ON UR1.URMARIT_ID = U1.UTILIZATOR_ID
+                         WHERE UR1.URMARITOR_ID = V_UTILIZATOR
+                         GROUP BY R1.FILM_ID);
+
+    SELECT COUNT(*)
+    INTO NR_NOMINALIZARI
+    FROM NOMINALIZARE
+    WHERE FILM_ID = V_FILM;
+
+    RETURN 'Filmul cu maxim de stele ( ' || NR_STELE || ' ) oferit de persoanele pe care utilizatorul de ID ' ||
+           V_UTILIZATOR || ' le urmareste este ' || V_TITLU || '.Acesta a primit in total ' || NR_NOMINALIZARI ||
+           ' nominalizari la premiile Oscar.';
+EXCEPTION
+    WHEN UTILIZATOR_INEXISTENT THEN
+        RETURN 'Utilizatorul de ID ' || V_UTILIZATOR || ' nu exista in baza de date.';
+    WHEN
+        NO_DATA_FOUND THEN
+        RETURN 'Persoanele urmarite nu au lasat nicio recenzie';
+    WHEN TOO_MANY_ROWS THEN
+        RETURN 'Mai multe filme din recenziile celor urmariti au numarul maxim de stele.';
+
+END;
+/
+
+DECLARE
+    V_ID_INPUT       NUMBER := 8;
+    V_MESAJ_RETURNAT VARCHAR2(4000);
+BEGIN
+    V_MESAJ_RETURNAT := CEL_MAI_POPULAR_FILM(V_ID_INPUT);
+
+    DBMS_OUTPUT.PUT_LINE('Rezultat pentru utilizatorul ' || V_ID_INPUT || ':');
+    DBMS_OUTPUT.PUT_LINE(V_MESAJ_RETURNAT);
+END;
+/
+SELECT F.FILM_ID, F.TITLU, SUM(R.STELE) as TOTAL_STELE
+FROM RECENZIE R
+         JOIN URMARIRE UR ON R.UTILIZATOR_ID = UR.URMARIT_ID
+         JOIN FILM F ON F.FILM_ID = R.FILM_ID
+WHERE UR.URMARITOR_ID = 8
+GROUP BY F.FILM_ID, F.TITLU
+HAVING SUM(R.STELE) = (SELECT MAX(SUM(R1.STELE))
+                       FROM RECENZIE R1
+                                JOIN URMARIRE UR1 ON UR1.URMARIT_ID = R1.UTILIZATOR_ID
+                       WHERE UR1.URMARITOR_ID = 8
+                       GROUP BY R1.FILM_ID);
+
+-----------------------------------------------------------------------------------------------------------------------------------------
+----------------------------------------------------------------------------------------------------------------------------------------
+
+--Ex9
+CREATE OR REPLACE PROCEDURE FILMUL_CAUTAT(V_PLATFORMA IN PLATFORMA_STREAMING.PLATFORMA_ID%TYPE,
+                                          V_GEN IN GEN.GEN_ID%TYPE, V_TITLU OUT FILM.TITLU%TYPE,
+                                          V_PREMIERA OUT FILM.DATA_PREMIERA%TYPE) IS
+    V_VERIF NUMBER;
+    PLATFORMA_INEXISTENTA EXCEPTION;
+    GEN_INEXISTENT EXCEPTION;
+BEGIN
+    --cum platforma_id este cheie primara in tabela platforma_streaming, rezulatatul intors de aceasta cerere poate fi doar 0 sau 1
+    SELECT COUNT(PLATFORMA_ID)
+    INTO V_VERIF
+    FROM PLATFORMA_STREAMING
+    WHERE PLATFORMA_ID = V_PLATFORMA;
+
+    IF V_VERIF = 0 THEN
+        RAISE PLATFORMA_INEXISTENTA;
+    END IF;
+
+    --cum gen_id este cheie primara in tabela gen, rezulatatul intors de aceasta cerere poate fi doar 0 sau 1
+    SELECT COUNT(V_GEN)
+    INTO V_VERIF
+    FROM GEN
+    WHERE GEN_ID = V_GEN;
+
+    IF V_VERIF = 0 THEN
+        RAISE GEN_INEXISTENT;
+    END IF;
+
+    --5 tabele interogate intr o singura comanda sql
+    SELECT F.TITLU, F.DATA_PREMIERA
+    INTO V_TITLU, V_PREMIERA
+    FROM FILM F
+             JOIN GEN_FILM GF ON F.FILM_ID = GF.FILM_ID
+             JOIN GEN G ON GF.GEN_ID = G.GEN_ID
+             JOIN CATALOG_STREAMING CS ON CS.FILM_ID = F.FILM_ID
+             JOIN PLATFORMA_STREAMING PS ON PS.PLATFORMA_ID = CS.PLATFORMA_ID
+    WHERE F.DURATA_MINUTE >= 180
+      AND CS.PLATFORMA_ID = V_PLATFORMA
+      AND GF.GEN_ID = V_GEN;
+
+    DBMS_OUTPUT.PUT_LINE('Pentru platforma de ID ' || V_PLATFORMA || ' si genul de ID ' || V_GEN ||
+                         ' s-a gasit filmul ' || V_TITLU || ' avand premiera in data de ' ||
+                         TO_CHAR(V_PREMIERA, 'DD.MM.YYYY'));
+
+EXCEPTION
+    WHEN PLATFORMA_INEXISTENTA THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare: Platforma de ID ' || V_PLATFORMA || ' nu exista in baza de date.');
+    WHEN GEN_INEXISTENT THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare: Genul de ID ' || V_GEN || ' nu exista in baza de date.');
+    WHEN NO_DATA_FOUND THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare: Nu a fost gasit niciun film pe platforma de ID ' || V_PLATFORMA ||
+                             ', avand genul de ID ' || V_GEN || ' si durata de >= 180 minute in baza de date.');
+    WHEN TOO_MANY_ROWS THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare: S-au gasit mai multe filme care corespund criteriilor cerute.');
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('Eroare necunoscuta: ' || SQLERRM);
+END;
+/
+
+DECLARE
+    V_PLATFORMA PLATFORMA_STREAMING.PLATFORMA_ID%TYPE := 1;
+    V_GEN       GEN.GEN_ID%TYPE                       := 20;
+    V_TITLU     FILM.TITLU%TYPE;
+    V_PREMIERA  FILM.DATA_PREMIERA%TYPE;
+BEGIN
+    FILMUL_CAUTAT(V_PLATFORMA, V_GEN, V_TITLU, V_PREMIERA);
+END;
+/
+SELECT F.FILM_ID,
+       F.DURATA_MINUTE,
+       TO_CHAR(F.DATA_PREMIERA, 'DD.MM.YYYY') as DATA_PREMIERA
+FROM FILM F
+         JOIN GEN_FILM GF ON F.FILM_ID = GF.FILM_ID
+         JOIN GEN G ON GF.GEN_ID = G.GEN_ID
+         JOIN CATALOG_STREAMING CS ON CS.FILM_ID = F.FILM_ID
+         JOIN PLATFORMA_STREAMING PS ON PS.PLATFORMA_ID = CS.PLATFORMA_ID
+WHERE F.DURATA_MINUTE >= 180
+  AND PS.PLATFORMA_ID = 1
+  AND G.GEN_ID = 20;
+----------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------------------------------------------------
